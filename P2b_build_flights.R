@@ -457,7 +457,7 @@ if(!dir.exists(output_dir)){dir.create(output_dir)}
 write_csv(tracks,file.path(output_dir,paste0("tracks_", run_id, ".csv")))
 
 gpkg_out <- file.path(output_dir,paste0("flights_",run_id,".gpkg"))
-st_write(flight_lines,gpkg_out,layer = "flights",  delete_layer = TRUE, quiet = TRUE)
-st_write(flights_thin,gpkg_out,layer = "flights_thin",append = TRUE,quiet = TRUE)
-st_write(flights_no_alt,gpkg_out,layer = "flights_no_alt",append = TRUE,quiet = TRUE)
-st_write(early_segments,gpkg_out,layer = "early_segments",append = TRUE,quiet = TRUE)
+st_write(flight_lines,gpkg_out,layer = "flights",delete_layer = TRUE,quiet = TRUE)
+st_write(flights_thin,gpkg_out,layer = "flights_thin",delete_layer = TRUE,quiet = TRUE)
+st_write(flights_no_alt,gpkg_out,layer = "flights_no_alt",delete_layer = TRUE,quiet = TRUE)
+st_write(early_segments,gpkg_out,layer = "early_segments",delete_layer = TRUE,quiet = TRUE)
