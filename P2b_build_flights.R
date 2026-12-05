@@ -30,6 +30,9 @@ library(janitor)
 # SETTINGS
 ############################################################
 
+Sys.setenv(TZ = "America/Vancouver")
+TIMEZONE <- "America/Vancouver"
+
 MAX_GAP_MIN <- 10
 
 MAX_JUMP_KM <- 15
@@ -102,12 +105,9 @@ heli_thin <- heli_dt %>% group_by(operator,tail,date_local,segment_id) %>%
 # QA
 ############################################################
 
-cat("\nOriginal points:",nrow(heli_dt),"\n")
-cat("Thinned points:",nrow(heli_thin),"\n")
-cat("Reduction:",round(100 * (1 - nrow(heli_thin)/nrow(heli_dt)),1),"%\n")
-
-nrow(heli_dt)
-nrow(heli_thin)
+cat("\nOriginal points:",nrow(heli_dt),"\n") # 7012409
+cat("Thinned points:",nrow(heli_thin),"\n")  # 429811
+cat("Reduction:",round(100 * (1 - nrow(heli_thin)/nrow(heli_dt)),1),"%\n") # 93.9%
 
 summary(heli_thin$speed_kmh)
 
@@ -145,8 +145,10 @@ flight_lines <- heli_thin_sf %>%
   filter(n_points >= 2)
 
 flight_lines <- flight_lines %>% mutate(length_km =as.numeric(st_length(geometry)) / 1000)
+flight_lines <- flight_lines %>% mutate(track_id = row_number(),t_start_utc = first_utc)
 
-table(st_geometry_type(flight_lines))
+table(st_geometry_type(flight_lines)) # check to make sure linestring
+
 nrow(flight_lines)
 summary(flight_lines$n_points)
 summary(flight_lines$duration_h)
@@ -154,72 +156,12 @@ summary(flight_lines$duration_h)
 rm(heli_thin_sf) # housekeeping
 
 ############################################################
-# EARLY SEGMENTS
-## Steve's script keeps segments occurring before
-# the daily anchor cutoff (~07:10 local)
-############################################################
-
-EARLY_CUTOFF_HOUR <- 7 + 10/60
-
-early_segments <- flight_lines %>% 
-  mutate(first_hour = hour(with_tz(first_utc, TIMEZONE)) + 
-           minute(with_tz(first_utc, TIMEZONE)) / 60 +
-           second(with_tz(first_utc, TIMEZONE)) / 3600) %>%
-  filter(first_hour < EARLY_CUTOFF_HOUR)
-
-############################################################
-# QA
-############################################################
-
-nrow(early_segments)
-summary(early_segments$duration_h)
-
-############################################################
-# FLIGHTS_THIN
-############################################################
-
-flights_thin <- flight_lines %>%filter(airborne_pts > 0)
-
-############################################################
-# QA
-############################################################
-
-nrow(flight_lines)
-nrow(flights_thin)
-summary(flights_thin$airborne_pts)
-
-nrow(early_segments)
-nrow(flights_thin)
-table(st_geometry_type(flights_thin))
-
-############################################################
-# FLIGHTS_NO_ALT
-############################################################
-
-flights_no_alt <- flight_lines %>% filter(n_missing_alt > 0)
-
-summary(flight_lines$mean_alt_m)
-summary(flight_lines$n_missing_alt)
-nrow(flights_no_alt)
-
-############################################################
-# QA
-############################################################
-
-cat("\nFlight segments:",nrow(flight_lines),"\n")
-cat("Airborne segments:",nrow(flights_thin),"\n")
-cat("Missing altitude segments:",nrow(flights_no_alt),"\n")
-cat("Early segments:",nrow(early_segments),"\n")
-
-# summary(hour(with_tz(flight_lines$first_local,TIMEZONE)))
-# table(hour(with_tz(flight_lines$first_local,TIMEZONE)))
-
-############################################################
 # LOAD STUDY AREA
 ############################################################
 
 herds <- bcdc_get_data("2b217585-f48d-4d9f-b7ba-746909ac35ca") %>% clean_names() %>% filter(ecotype == "Mountain")
 study_area <- herds %>%st_buffer(20000)
+# herds %>% count(herd_name)
 
 ggplot() + geom_sf(data = study_area,fill = "grey90",colour = "black") +
   geom_sf(data = flight_lines,aes(colour = operator),linewidth = 0.3,alpha = 0.6) +
@@ -288,8 +230,8 @@ first_airborne_study <- heli_dt %>%
   group_by(operator,tail,date_local) %>%
   summarise(first_airborne_study_utc = min(t_utc),.groups = "drop")
 
-nrow(first_airborne)
-nrow(first_airborne_study)
+nrow(first_airborne) # 3636
+nrow(first_airborne_study) # 3068
 head(first_airborne_study)
 
 ############################################################
@@ -308,8 +250,74 @@ tracks <- tracks %>%
 ############################################################
 
 tracks <- tracks %>%
+  mutate(median_dt_s = time_res_s,time_res = if_else(time_res_s <= 30,"per_point","thinned"))
+
+flight_meta <- tracks %>%
+  select(operator,tail,date_local,season,segment_id,thin_method,median_dt_s,time_res)
+
+flight_lines <- flight_lines %>%
+  left_join(flight_meta,by = c("operator","tail","date_local","season","segment_id"))
+
+tracks <- tracks %>%
   left_join(first_airborne,by = c("operator","tail","date_local")) %>%
   left_join(first_airborne_study,by = c("operator","tail","date_local"))
+
+############################################################
+# EARLY SEGMENTS
+## Steve's script keeps segments occurring before
+# the daily anchor cutoff (~07:10 local)
+############################################################
+
+EARLY_CUTOFF_HOUR <- 7 + 10/60
+
+early_segments <- flight_lines %>% 
+  mutate(first_hour = hour(with_tz(first_utc, TIMEZONE)) + 
+           minute(with_tz(first_utc, TIMEZONE)) / 60 +
+           second(with_tz(first_utc, TIMEZONE)) / 3600) %>%
+  filter(first_hour < EARLY_CUTOFF_HOUR)
+
+############################################################
+# QA
+############################################################
+
+nrow(early_segments)
+summary(early_segments$duration_h)
+
+############################################################
+# FLIGHTS_THIN
+############################################################
+
+flights_thin <- flight_lines %>% filter(airborne_pts > 0)
+
+############################################################
+# QA
+############################################################
+
+nrow(flight_lines) # 16080
+nrow(flights_thin) # 11349
+summary(flights_thin$airborne_pts)
+
+nrow(early_segments) #562
+table(st_geometry_type(flights_thin)) # all linestring
+
+############################################################
+# FLIGHTS_NO_ALT
+############################################################
+
+flights_no_alt <- flight_lines %>% filter(n_missing_alt > 0)
+
+summary(flight_lines$mean_alt_m)
+summary(flight_lines$n_missing_alt)
+nrow(flights_no_alt) #599
+
+############################################################
+# QA
+############################################################
+
+cat("\nFlight segments:",nrow(flight_lines),"\n")
+cat("Airborne segments:",nrow(flights_thin),"\n")
+cat("Missing altitude segments:",nrow(flights_no_alt),"\n")
+cat("Early segments:",nrow(early_segments),"\n")
 
 ############################################################
 # TRACK SUMMARY
@@ -323,8 +331,19 @@ track_summary <- tracks %>%
             median_duration_h =median(duration_h,na.rm = TRUE))
 
 track_summary
+# n_tracks n_in_study n_airborne n_airborne_study median_length_km median_duration_h
+#    18510      13846      12014            10335             19.1             0.284
 
 tracks %>%count(operator,airborne_study_track)
+# operator  airborne_study_track     n
+# 1 Bearpaw   FALSE                   81
+# 2 Bearpaw   TRUE                   203
+# 3 Crescent  FALSE                   35
+# 4 Crescent  TRUE                   324
+# 5 MWHS      FALSE                 3531
+# 6 MWHS      TRUE                  5958
+# 7 Silvertip FALSE                 4528
+# 8 Silvertip TRUE                  3850
 
 ############################################################
 # FINAL TRACK FILTERS
@@ -337,12 +356,12 @@ tracks_final <- tracks %>% filter(airborne_track,in_study_area)
 ############################################################
 
 cat("\nTracks entering study area:",sum(tracks$in_study_area),"of",nrow(tracks),"\n")
+# Tracks entering study area: 13846 of 18510 
 cat("Airborne tracks in study area:",nrow(tracks_final),"\n")
+# Airborne tracks in study area: 10335
 
-nrow(tracks_final)
 summary(tracks_final$length_km)
 summary(tracks_final$duration_h)
-
 
 ############################################################
 # FIRST AIRBORNE LOCAL TIME
@@ -387,8 +406,12 @@ flying_days <- heli_dt %>%
 # QA
 ############################################################
 
-cat("\nAircraft-days:",nrow(flying_days),"\n")
+cat("\nAircraft-days:",nrow(flying_days),"\n") # 4030
 flying_days %>% count(operator,sort = TRUE)
+# 1 Silvertip  1911
+# 2 MWHS       1729
+# 3 Crescent    270
+# 4 Bearpaw     120
 summary(flying_days$n_points)
 
 ############################################################
@@ -402,11 +425,8 @@ tracks <- tracks %>%
          airborne_pts,airborne_track,in_study_area,airborne_study_track,
          median_speed_kmh,max_speed_kmh,mean_alt_m,
          thin_method,time_res_s,
+         median_dt_s,time_res,
          source_files)
-
-glimpse(tracks)
-
-track_summary
 
 output_summary <- tibble(
   object = c("flight_lines","flights_thin","flights_no_alt","early_segments",
@@ -415,20 +435,17 @@ output_summary <- tibble(
         nrow(flying_days),nrow(tracks),nrow(tracks_final)))
 output_summary
  
-# ###############
-# steve_tracks <- flight_lines %>%
-#   group_by(operator,tail,date_local,season) %>%
-#   summarise(
-#     n_segments = n(),
-#     n_points = sum(n_points, na.rm = TRUE),
-#     length_km = sum(length_km, na.rm = TRUE),
-#     duration_h = sum(duration_h, na.rm = TRUE),
-#     airborne_pts = sum(airborne_pts, na.rm = TRUE),
-#     in_study_area = any(in_study_area),
-#     do_union = FALSE,
-#     .groups = "drop")
-# 
-# nrow(steve_tracks) # 3889 vs 4846 from Steve's output
+# object             n
+# 1 flight_lines   16080
+# 2 flights_thin   11349
+# 3 flights_no_alt   599
+# 4 early_segments   562
+# 5 flying_days     4030
+# 6 tracks         18510
+# 7 tracks_final   10335
+
+n_distinct(interaction(flight_lines$operator,flight_lines$tail,flight_lines$date_local,flight_lines$season))
+# 3889 (more or less matches with Steve's output of 4846)
 
 ############################################################
 # EXPORT OUTPUTS
@@ -440,7 +457,7 @@ if(!dir.exists(output_dir)){dir.create(output_dir)}
 write_csv(tracks,file.path(output_dir,paste0("tracks_", run_id, ".csv")))
 
 gpkg_out <- file.path(output_dir,paste0("flights_",run_id,".gpkg"))
-st_write(flight_lines,gpkg_out,layer = "flights",quiet = TRUE)
+st_write(flight_lines,gpkg_out,layer = "flights",  delete_layer = TRUE, quiet = TRUE)
 st_write(flights_thin,gpkg_out,layer = "flights_thin",append = TRUE,quiet = TRUE)
 st_write(flights_no_alt,gpkg_out,layer = "flights_no_alt",append = TRUE,quiet = TRUE)
 st_write(early_segments,gpkg_out,layer = "early_segments",append = TRUE,quiet = TRUE)
